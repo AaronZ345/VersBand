@@ -162,6 +162,7 @@ class ConditionEmbedder(nn.Module):
 class Attention(nn.Module):
     def __init__(self, dim: int, n_heads: int, n_kv_heads: Optional[int], qk_norm: bool, y_dim: int):
         super().__init__()
+        self.proportional_attn = False
         self.n_kv_heads = n_heads if n_kv_heads is None else n_kv_heads
         model_parallel_size = 1
         self.n_local_heads = n_heads // model_parallel_size

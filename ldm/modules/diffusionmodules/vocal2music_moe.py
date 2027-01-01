@@ -37,11 +37,16 @@ class MoE(nn.Module):
         multiple_of: int,
         ffn_dim_multiplier: float,
         temperature: float = 2.0,  # Gumbel-Softmax 的温度参数
+        dynamic_frequency_routing: bool = False,
     ):
         super().__init__()
 
         self.num_experts = num_experts
         self.temperature = temperature
+        self.dynamic_frequency_routing = dynamic_frequency_routing
+        if dynamic_frequency_routing:
+            self.register_buffer("routing_temperature", torch.tensor(float(temperature)))
+            self.frequency_gating_network = nn.Linear(dim, dim * num_experts)
         self.local_experts = [str(i) for i in range(num_experts)]
 
         # 高层门控网络，用于选择激活哪些专家组
@@ -72,9 +77,12 @@ class MoE(nn.Module):
         self.cross_attention = nn.MultiheadAttention(embed_dim=dim, num_heads=8, batch_first=True)
 
     def gumbel_softmax(self, logits, temperature, hard=False):
-        gumbels = -torch.empty_like(logits).exponential_().log()  
-        gumbels = (logits + gumbels) / temperature  
-        y_soft = gumbels.softmax(dim=-1)
+        if self.dynamic_frequency_routing and not self.training:
+            y_soft = (logits / temperature).softmax(dim=-1)
+        else:
+            gumbels = -torch.empty_like(logits).exponential_().log()
+            gumbels = (logits + gumbels) / temperature
+            y_soft = gumbels.softmax(dim=-1)
 
         if hard:
             index = y_soft.max(dim=-1, keepdim=True)[1]
@@ -124,7 +132,9 @@ class MoE(nn.Module):
         # 高层门控机制，选择激活哪些专家组
         high_level_logits = self.high_level_gating_network(time)  # [b, 3]
         high_level_logits=high_level_logits.repeat_interleave(orig_shape[1], dim=0)
-        high_level_probs =self.gumbel_softmax(high_level_logits, 1.0, hard=False)# [N, 3] 概率值
+        temperature = self.routing_temperature.detach().clone() if self.dynamic_frequency_routing else self.temperature
+        global_temperature = temperature if self.dynamic_frequency_routing else 1.0
+        high_level_probs =self.gumbel_softmax(high_level_logits, global_temperature, hard=False)# [N, 3] 概率值
         
         # 构建蒙版，确保至少一个专家组激活
         caption_mask = (high_level_probs[:, 0] ).float().unsqueeze(1)  # [N, 1]
@@ -136,12 +146,13 @@ class MoE(nn.Module):
 
         hard = not self.training  # 推理模式时使用硬采样
 
-        if self.training and self.temperature > 0.3:
-            self.temperature*=0.9999
+        if self.training and not self.dynamic_frequency_routing and self.temperature > 0.3:
+            self.temperature = max(0.3, self.temperature * 0.9999)
+            temperature = self.temperature
             
         # 使用 Gumbel-Softmax 进行稀疏专家选择
-        caption_expert_probs = self.gumbel_softmax(caption_logits, self.temperature, hard=hard)  # [N, num_experts]
-        acoustic_expert_probs = self.gumbel_softmax(acoustic_logits, self.temperature, hard=hard)  # [N, num_experts]
+        caption_expert_probs = self.gumbel_softmax(caption_logits, temperature, hard=hard)  # [N, num_experts]
+        acoustic_expert_probs = self.gumbel_softmax(acoustic_logits, temperature, hard=hard)  # [N, num_experts]
 
         # 使用蒙版计算每个专家组的输出
         z_caption = torch.zeros_like(x)
@@ -162,25 +173,37 @@ class MoE(nn.Module):
         y = y.view(*orig_shape).to(x)
         
         z = torch.zeros_like(y)
-        # frequency-moe
-        range = orig_shape[-1] // self.num_experts
-        for str_i, expert in self.freq_experts.items(): # 找到需要用哪个expert算
-            idx = int(str_i)
-            region = torch.zeros_like(z)
-            region[:, :, range * idx: range * (idx+1)] = True
-            z[:, :, range * idx: range * (idx+1)] = expert(y * region)[:, :, range * idx: range * (idx+1)]
+        if self.dynamic_frequency_routing:
+            logits = self.frequency_gating_network(y).reshape(*y.shape, self.num_experts)
+            freq_probs = self.gumbel_softmax(logits, temperature, hard=hard)
+            for str_i, expert in self.freq_experts.items():
+                z = z + expert(y) * freq_probs[..., int(str_i)]
+            freq_usage = freq_probs.float().mean(dim=(0, 1, 2))
+            freq_balance = self.num_experts * freq_usage.square().sum() - 1.0
+            caption_usage = caption_expert_probs.float().mean(dim=0)
+            acoustic_usage = acoustic_expert_probs.float().mean(dim=0)
+            lb_loss = 0.1 * (
+                self.num_experts * caption_usage.square().sum() - 1.0
+                + self.num_experts * acoustic_usage.square().sum() - 1.0
+                + freq_balance
+            )
+            if self.training:
+                self.routing_temperature.mul_(0.9999).clamp_(min=0.3)
+        else:
+            channel_width = orig_shape[-1] // self.num_experts
+            for str_i, expert in self.freq_experts.items():
+                idx = int(str_i)
+                region = torch.zeros_like(z)
+                region[:, :, channel_width * idx: channel_width * (idx + 1)] = True
+                z[:, :, channel_width * idx: channel_width * (idx + 1)] = expert(y * region)[:, :, channel_width * idx: channel_width * (idx + 1)]
+            lb_loss = self.load_balancing_loss([caption_expert_probs, acoustic_expert_probs], [caption_mask, acoustic_mask])
 
-        z = z.view(*orig_shape).to(x)
-
-        # 计算所有专家的负载均衡损失
-        lb_loss = self.load_balancing_loss([caption_expert_probs, acoustic_expert_probs], [caption_mask, acoustic_mask])
-        
         return z, lb_loss
 
 class TransformerBlock(nn.Module):
     def __init__(self, layer_id: int, dim: int, n_heads: int, n_kv_heads: int,
                  multiple_of: int, ffn_dim_multiplier: float, norm_eps: float,
-                 qk_norm: bool, y_dim: int,num_experts) -> None:
+                 qk_norm: bool, y_dim: int,num_experts, dynamic_frequency_routing=False) -> None:
         super().__init__()
         self.dim = dim
         self.head_dim = dim // n_heads
@@ -192,6 +215,7 @@ class TransformerBlock(nn.Module):
         self.feed_forward = MoE(
             dim=dim, hidden_dim= dim, multiple_of=multiple_of,
             ffn_dim_multiplier=ffn_dim_multiplier, num_experts=num_experts,
+            dynamic_frequency_routing=dynamic_frequency_routing,
         )
         self.layer_id = layer_id
         self.attention_norm = RMSNorm(dim, eps=norm_eps)
@@ -304,7 +328,9 @@ class TxtFlagLargeDiT(nn.Module):
         rope_scaling_factor: float = 1.,
         ntk_factor: float = 1.,
         num_experts=4,
-        ori_dim=1024
+        ori_dim=1024,
+        vocal_conditioning=False,
+        dynamic_frequency_routing=False
     ):
         super().__init__()
         self.in_channels = in_channels # vae dim
@@ -314,6 +340,8 @@ class TxtFlagLargeDiT(nn.Module):
         self.hidden_size = hidden_size
         self.num_experts = num_experts
         self.ori_dim = ori_dim
+        self.vocal_conditioning = vocal_conditioning
+        self.dynamic_frequency_routing = dynamic_frequency_routing
         
         self.t_embedder = TimestepEmbedder(hidden_size)
 
@@ -325,6 +353,15 @@ class TxtFlagLargeDiT(nn.Module):
             nn.LeakyReLU(),
             nn.AvgPool1d(2),    # vae downsample 2
         )
+
+        if vocal_conditioning:
+            self.vocal_encoder = nn.Sequential(
+                nn.Conv1d(80, 384, kernel_size=5, padding=2),
+                nn.GELU(),
+                nn.Conv1d(384, 384, kernel_size=5, padding=2),
+                nn.GELU(),
+                nn.Conv1d(384, in_channels, kernel_size=5, padding=2),
+            )
 
         # Embeddings for midi and beats
         self.midi_embedding = nn.Embedding(130, hidden_size)  # MIDI range is 0-100
@@ -344,7 +381,8 @@ class TxtFlagLargeDiT(nn.Module):
         
         self.blocks = nn.ModuleList([
             TransformerBlock(layer_id, hidden_size, num_heads, n_kv_heads, multiple_of,
-                             ffn_dim_multiplier, norm_eps, qk_norm, context_dim,num_experts=self.num_experts)
+                             ffn_dim_multiplier, norm_eps, qk_norm, context_dim,num_experts=self.num_experts,
+                             dynamic_frequency_routing=dynamic_frequency_routing)
             for layer_id in range(depth)
         ])
         
@@ -374,16 +412,18 @@ class TxtFlagLargeDiT(nn.Module):
         """
         self.freqs_cis = self.freqs_cis.to(x.device)
 
-        midi = context['c_concat']['midi']    # (B, 1, T)
-        beats = context['c_concat']['beats']    # (B, 1, T)
-        caption = context['c_crossattn']  # (B, T, 1024)
-
-        midi=self.midi_embedding(midi.squeeze(1)).transpose(1, 2)   
-        beats=self.beats_embedding(beats.squeeze(1)).transpose(1, 2)   
-        midi=self.midi_proj(midi).transpose(1, 2)
-        beats=self.beats_proj(beats).transpose(1, 2)
-        acoustic=midi+beats #[B, T, C]
-        acoustic=self.final_proj(acoustic.transpose(1, 2)).transpose(1, 2) #[B, T, C]
+        caption = context['c_crossattn']
+        if self.vocal_conditioning:
+            acoustic = self.code_proj(self.vocal_encoder(context['c_concat']['acoustic'])).transpose(1, 2)
+        else:
+            midi = context['c_concat']['midi']
+            beats = context['c_concat']['beats']
+            midi = self.midi_embedding(midi.squeeze(1)).transpose(1, 2)
+            beats = self.beats_embedding(beats.squeeze(1)).transpose(1, 2)
+            midi = self.midi_proj(midi).transpose(1, 2)
+            beats = self.beats_proj(beats).transpose(1, 2)
+            acoustic = midi + beats
+        acoustic = self.final_proj(acoustic.transpose(1, 2)).transpose(1, 2)
 
         x = self.proj_in(x).transpose(1, 2)     # [B, C, T] -> [B, T, C]
         
@@ -407,6 +447,8 @@ class TxtFlagLargeDiT(nn.Module):
 
         x=acoustic+x
         adaln_input = t_emb + cap_emb   # [B, 768]
+        if self.vocal_conditioning:
+            adaln_input = adaln_input + acoustic.mean(dim=1)
         cap_mask = cap_mask.bool()
         loss=0
         for block in self.blocks:
@@ -417,9 +459,10 @@ class TxtFlagLargeDiT(nn.Module):
             loss+=loss_tmp
         loss/=len(self.blocks)
         
-        if self.loss_w>0.01:
-            self.loss_w*=0.9999
-        loss*=self.loss_w #加系数防止影响过大
+        if not self.dynamic_frequency_routing:
+            if self.training and self.loss_w > 0.01:
+                self.loss_w = max(0.01, self.loss_w * 0.9999)
+            loss *= self.loss_w
 
         x = self.final_layer(x, adaln_input)                # (N, out_channels,T)
         x = rearrange(x, 'b t c -> b c t')            # (B, C, T)
@@ -459,7 +502,7 @@ class TxtFlagLargeDiT(nn.Module):
         print(f"theta {theta} rope scaling {rope_scaling_factor} ntk {ntk_factor}")
 
         freqs = 1.0 / (theta ** (
-            torch.arange(0, dim, 2)[: (dim // 2)].float().cuda() / dim
+            torch.arange(0, dim, 2)[: (dim // 2)].float() / dim
         ))
         t = torch.arange(end, device=freqs.device, dtype=torch.float)  # type: ignore
         t = t / rope_scaling_factor
@@ -479,9 +522,12 @@ class TxtFlagLargeImprovedDiTV2(TxtFlagLargeDiT):
         hidden_size=1152,
         depth=28,
         num_heads=16,
-        max_len = 1000,num_experts=4,ori_dim=1024
+        max_len = 1000,num_experts=4,ori_dim=1024, vocal_conditioning=False,
+        dynamic_frequency_routing=False
     ):
-        super().__init__(in_channels, context_dim, hidden_size, depth, num_heads,max_len= max_len,num_experts=num_experts)
+        super().__init__(in_channels, context_dim, hidden_size, depth, num_heads,max_len=max_len,num_experts=num_experts, ori_dim=ori_dim,
+                         vocal_conditioning=vocal_conditioning,
+                         dynamic_frequency_routing=dynamic_frequency_routing)
 
         self.initialize_weights()
 

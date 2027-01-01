@@ -27,6 +27,8 @@ model:
         disc_start: 80001
         perceptual_weight: 0.0
         kl_weight: 1.0e-06
+        reconstruction_loss: l2
+        generator_loss: mse
         disc_weight: 0.5
         disc_in_channels: 1
         disc_loss: mse

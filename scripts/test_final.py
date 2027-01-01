@@ -155,7 +155,12 @@ def load_dict_from_tsv(tsv_path, key):
 def initialize_model(config, ckpt, device='cpu'):
     config = OmegaConf.load(config)
     model = instantiate_from_config(config.model)
-    model.load_state_dict(torch.load(ckpt, map_location='cpu')["state_dict"], strict=False)
+    incompatible = model.load_state_dict(torch.load(ckpt, map_location='cpu')["state_dict"], strict=False)
+    required = [key for key in incompatible.missing_keys if
+                '.vocal_encoder.' in key or '.frequency_gating_network.' in key]
+    if required:
+        raise RuntimeError(f"Checkpoint is missing required model weights: {required}")
+    model.eval()
 
     model = model.to(device)
     model.cond_stage_model.to(model.device)
@@ -302,14 +307,14 @@ class InferDataset(Dataset):
             start = 0
             valid_spec = False
 
-        acoustic = np.load(data['vocal_mel_path'])[:20, :] # mel spec [80, T]
+        acoustic = np.load(data['vocal_mel_path']) # mel spec [80, T]
         org_spec_len = spec_len = spec.shape[1]
         midi = np.expand_dims(data['midi'], axis=0) # [1, T]
         beats = np.expand_dims(data['beats'], axis=0) # [1, T]
 
         if abs(math.ceil(acoustic.shape[1] * self.unit_upsample_rate) - org_spec_len) > 5:  # some bad mel could exists
             print(f'corrupted: {data["vocal_mel_path"]}')
-            acoustic = np.ones((20, math.ceil(spec_len / self.unit_upsample_rate))).astype(np.float32) * self.unit_pad_value
+            acoustic = np.ones((self.mel_num, math.ceil(spec_len / self.unit_upsample_rate))).astype(np.float32) * self.unit_pad_value
             midi = np.ones((1, math.ceil(spec_len / self.unit_upsample_rate))).astype(np.float32) * 128
             beats = np.ones((1, math.ceil(spec_len / self.unit_upsample_rate))).astype(np.float32) * 2
         acoustic_len = acoustic.shape[1]+75
@@ -377,7 +382,7 @@ def gen_song(rank, args):
     sampler = initialize_model(args.config, args.ckpt, device)
     accomp_vocoder = HifiGAN(vocoder_ckpt='/root/autodl-tmp/SingingDictation/checkpoints/240421-hifigan-01', device=device)
 
-    if args.scales != '' or args.scales is not None:
+    if args.scales:
         scales = [float(s) for s in args.scales.split('-')]
     else:
         scales = [args.scale]
@@ -416,7 +421,7 @@ def gen_song(rank, args):
             }
             c = sampler.model.get_learned_conditioning(condition)
             uc = None
-            if args.scale != 1.0:
+            if scale != 1.0:
                 uncondition = {
                     'caption': [uncond_caption] * args.n_samples,
                     'acoustic': {'acoustic':torch.stack([acoustic] * args.n_samples),'midi':torch.stack([midi] * args.n_samples).long(),'beats':torch.stack([beats] * args.n_samples).long(),
@@ -425,14 +430,13 @@ def gen_song(rank, args):
                 }
                 uc = sampler.model.get_learned_conditioning(uncondition)
 
-            samples_ddim, _ = sampler.sample_cfg(S=args.ddim_steps,
-                                                cond=c,
-                                                batch_size=args.n_samples,
-                                                shape=shape,
-                                                verbose=False,
-                                                unconditional_guidance_scale=scale,
-                                                unconditional_conditioning=uc,
-                                                x_T=start_code)
+            sampling_args = dict(cond=c, batch_size=args.n_samples, shape=shape,
+                                 timesteps=args.ddim_steps, x_latent=start_code)
+            if scale == 1.0:
+                samples_ddim, _ = sampler.sample(**sampling_args)
+            else:
+                samples_ddim, _ = sampler.sample_cfg(
+                    unconditional_guidance_scale=scale, unconditional_conditioning=uc, **sampling_args)
             x_samples_ddim = sampler.model.decode_first_stage(samples_ddim)
             cond_gtcodec_accomp_wavs = []
             for idx, spec in enumerate(x_samples_ddim):

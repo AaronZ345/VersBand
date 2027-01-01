@@ -23,10 +23,16 @@ class LPAPSWithDiscriminator(nn.Module):
     def __init__(self, disc_start, logvar_init=0.0, kl_weight=1.0, pixelloss_weight=1.0,
                  disc_num_layers=3, disc_in_channels=3,disc_hidden_size=64, disc_factor=1.0, disc_weight=1.0,
                  perceptual_weight=1.0, use_actnorm=False, disc_conditional=False,
-                 disc_loss="hinge",r1_reg_weight=5):
+                 disc_loss="hinge",r1_reg_weight=5,reconstruction_loss="l1", generator_loss="linear"):
 
         super().__init__()
         assert disc_loss in ["hinge", "vanilla","mse"]
+        if reconstruction_loss not in ("l1", "l2"):
+            raise ValueError(f"Unknown reconstruction loss: {reconstruction_loss}")
+        self.reconstruction_loss = reconstruction_loss
+        if generator_loss not in ("linear", "mse"):
+            raise ValueError(f"Unknown generator loss: {generator_loss}")
+        self.generator_loss = generator_loss
         self.kl_weight = kl_weight
         self.pixel_weight = pixelloss_weight
         self.perceptual_weight = perceptual_weight
@@ -74,7 +80,8 @@ class LPAPSWithDiscriminator(nn.Module):
                 global_step, last_layer=None, cond=None, split="train", weights=None):
         if len(inputs.shape) == 3:
             inputs,reconstructions = inputs.unsqueeze(1),reconstructions.unsqueeze(1)            
-        rec_loss = torch.abs(inputs.contiguous() - reconstructions.contiguous())
+        residual = inputs.contiguous() - reconstructions.contiguous()
+        rec_loss = residual.square() if self.reconstruction_loss == "l2" else residual.abs()
         if self.perceptual_weight > 0:
             p_loss = self.perceptual_loss(inputs.contiguous(), reconstructions.contiguous())
             # print(f"p_loss {p_loss}")
@@ -100,7 +107,7 @@ class LPAPSWithDiscriminator(nn.Module):
             else:
                 assert self.disc_conditional
                 logits_fake = self.discriminator(torch.cat((reconstructions.contiguous(), cond), dim=1))
-            g_loss = -torch.mean(logits_fake)
+            g_loss = (1 - logits_fake).square().mean() if self.generator_loss == "mse" else -torch.mean(logits_fake)
 
             try:
                 d_weight = self.calculate_adaptive_weight(nll_loss, g_loss, last_layer=last_layer)

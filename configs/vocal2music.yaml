@@ -41,6 +41,8 @@ model:
         depth: 4
         max_len: 1500
         num_experts: 4
+        vocal_conditioning: true
+        dynamic_frequency_routing: true
 
     first_stage_config:
       target: ldm.models.autoencoder1d.AutoencoderKL
@@ -109,6 +111,7 @@ data:
     other_spec_dir_path: ''
     mel_num: 80
     drop: 0.1
+    cond_drop: 0.2
     spec_crop_len: 1500
     other_condition: '/root/autodl-tmp/data/manifests/vocal_to_accomp/train/v2c_0905/midi.npy'   # codec npy path!!!
     train:
