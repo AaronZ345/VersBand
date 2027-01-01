@@ -22,7 +22,6 @@ from ldm.util import instantiate_from_config
 import ldm.data
 import ldm.data.joinaudiodataset_anylen
 import ldm.data.joinaudiodataset_struct_sample_anylen
-import ldm.data.vocal2accomp_dataset
 import ldm.data.vocal2accomp_musical_dataset
 
 def get_parser(**parser_kwargs):
@@ -240,17 +239,6 @@ class DataModuleFromConfig(pl.LightningDataModule):# batchloader outputshape sho
                           worker_init_fn=init_fn)
             print("train_loader_length",len(loader))
             return loader
-        elif isinstance(self.datasets["train"], ldm.data.vocal2accomp_dataset.JoinManifestSpecs):
-            from ldm.data.vocal2accomp_dataset import DDPIndexBatchSampler
-            dataset = self.datasets["train"]
-            main_indices = dataset.ordered_indices()
-            batch_sampler = DDPIndexBatchSampler(main_indices, batch_size=self.batch_size, shuffle=True,
-                                                 drop_last=True, max_tokens=self.datasets["train"].max_tokens)
-            loader = DataLoader(dataset, batch_sampler=batch_sampler, sampler=None,
-                                num_workers=self.num_workers, collate_fn=dataset.collater,
-                                worker_init_fn=init_fn)
-            print("train_loader_length", len(loader))
-            return loader
         elif isinstance(self.datasets["train"], ldm.data.vocal2accomp_musical_dataset.JoinManifestSpecs):
             from ldm.data.vocal2accomp_musical_dataset import DDPIndexBatchSampler
             dataset = self.datasets["train"]
@@ -284,14 +272,6 @@ class DataModuleFromConfig(pl.LightningDataModule):# batchloader outputshape sho
             return DataLoader(dataset, batch_sampler=batch_sampler,sampler=None,
                           num_workers=self.num_workers, collate_fn=dataset.collater,
                           worker_init_fn=init_fn)
-        elif isinstance(self.datasets["validation"],ldm.data.vocal2accomp_dataset.JoinManifestSpecs):
-            from ldm.data.vocal2accomp_dataset import DDPIndexBatchSampler
-            dataset = self.datasets["validation"]
-            main_indices = dataset.ordered_indices()
-            batch_sampler = DDPIndexBatchSampler(main_indices, batch_size=self.batch_size, shuffle=shuffle, drop_last=True)
-            return DataLoader(dataset, batch_sampler=batch_sampler, sampler=None,
-                              num_workers=self.num_workers, collate_fn=dataset.collater,
-                              worker_init_fn=init_fn)
         elif isinstance(self.datasets["validation"],ldm.data.vocal2accomp_musical_dataset.JoinManifestSpecs):
             from ldm.data.vocal2accomp_musical_dataset import DDPIndexBatchSampler
             dataset = self.datasets["validation"]
