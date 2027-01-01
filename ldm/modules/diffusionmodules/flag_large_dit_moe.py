@@ -16,14 +16,13 @@ import torch.nn as nn
 import warnings
 import math
 import torch.nn.functional as F
-from flash_attn import flash_attn_varlen_func
-from flash_attn.bert_padding import index_first_axis, pad_input, unpad_input  # noqa
 from einops import rearrange
 
 try:
-    from flash_attn import flash_attn_func
+    from flash_attn import flash_attn_varlen_func
+    from flash_attn.bert_padding import index_first_axis, pad_input, unpad_input
     is_flash_attn = True
-except:
+except (ImportError, OSError):
     is_flash_attn = False
 
 try:
@@ -350,7 +349,7 @@ class Attention(nn.Module):
         xq, xk = Attention.apply_rotary_emb(xq, xk, freqs_cis=freqs_cis)
         xq, xk = xq.to(dtype), xk.to(dtype)
 
-        if is_flash_attn and dtype in [torch.float16, torch.bfloat16]:
+        if is_flash_attn and xq.is_cuda and dtype in [torch.float16, torch.bfloat16]:
             # begin var_len flash attn
             query_states, key_states, value_states, indices_q, cu_seq_lens, max_seq_lens = self._upad_input(
                 xq, xk, xv, x_mask, seqlen

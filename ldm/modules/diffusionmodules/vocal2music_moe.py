@@ -4,13 +4,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 import warnings
 import math
-try:
-    from flash_attn import flash_attn_func
-    is_flash_attn = True
-except:
-    is_flash_attn = False
-from flash_attn import flash_attn_varlen_func
-from flash_attn.bert_padding import index_first_axis, pad_input, unpad_input  # noqa
 from einops import rearrange
 from ldm.modules.diffusionmodules.flag_large_dit_moe import Attention, FeedForward, RMSNorm, modulate, TimestepEmbedder,ConditionEmbedder
 

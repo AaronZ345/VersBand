@@ -22,10 +22,10 @@ class JoinManifestSpecs(torch.utils.data.Dataset):
         df_list = [pd.read_csv(manifest,sep='\t') for manifest in manifest_files]
         df = pd.concat(df_list,ignore_index=True)
 
-        if split == 'train':
-            self.dataset = df.iloc[100:]
-        elif split == 'valid' or split == 'val':
-            self.dataset = df.iloc[:100]
+        if split in ('train', 'valid', 'val'):
+            val_names = df.iloc[:100]['name']
+            is_validation = df['name'].isin(val_names)
+            self.dataset = df.loc[~is_validation if split == 'train' else is_validation].copy()
         elif split == 'test':
             df = self.add_name_num(df)
             self.dataset = df

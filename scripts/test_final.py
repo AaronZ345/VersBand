@@ -1,4 +1,5 @@
 import os
+from ast import literal_eval
 from pathlib import Path
 import csv
 import argparse
@@ -270,7 +271,7 @@ class InferDataset(Dataset):
             avg_pitch=float(data['avg_pitch']),
             tempo=float(data['tempo']),
             tempo_conf=float(data['tempo_confidence']),
-            emotion=eval(data['emotion']),
+            emotion=literal_eval(data['emotion']),
             duration=float(data['wav_len'])
         )
         prompt = f"Musical: {prompt}"
