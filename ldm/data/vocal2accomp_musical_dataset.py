@@ -20,7 +20,7 @@ adapted from joinaudiodataset_struct_sample_anylen.py
 
 class JoinManifestSpecs(torch.utils.data.Dataset):
     def __init__(self, split, main_spec_dir_path, other_spec_dir_path, mel_num=80, mode='pad', spec_crop_len=1248,
-                 pad_value=-5, drop=0, max_tokens=80000, other_condition=None, **kwargs):
+                 pad_value=-5, drop=0, max_tokens=80000, other_condition=None, cond_drop=None, **kwargs):
         super().__init__()
         self.split = split
         self.max_batch_len = spec_crop_len
@@ -28,6 +28,9 @@ class JoinManifestSpecs(torch.utils.data.Dataset):
         self.min_factor = 4
         self.mel_num = mel_num
         self.drop = drop
+        self.cond_drop = cond_drop
+        if cond_drop is not None and not 0 <= cond_drop <= 1:
+            raise ValueError("cond_drop must be between 0 and 1")
         self.pad_value = pad_value
         self.max_tokens = max_tokens
         assert mode in ['pad', 'tile']
@@ -35,7 +38,7 @@ class JoinManifestSpecs(torch.utils.data.Dataset):
         manifest_files = []
         for dir_path in main_spec_dir_path.split(','):
             manifest_files += glob.glob(f'{dir_path}/*.tsv')
-        df_list = [pd.read_csv(manifest, sep='\t') for manifest in manifest_files]
+        df_list = [pd.read_csv(manifest, sep='\t', keep_default_na=False) for manifest in manifest_files]
         self.df_main = pd.concat(df_list, ignore_index=True)
 
         # codec dict
@@ -117,17 +120,26 @@ class JoinManifestSpecs(torch.utils.data.Dataset):
 
         return to_dict
 
+    def text_condition_mask(self):
+        if self.cond_drop is None:
+            return np.random.uniform(0, 1) > self.drop, np.random.uniform(0, 1) > self.drop
+        if self.split != 'train':
+            return True, True
+        keep_text = np.random.uniform(0, 1) >= self.cond_drop
+        return keep_text, keep_text
+
     def __getitem__(self, idx):
         idx = idx % len(self.dataset)
         data = self.dataset.iloc[idx]
         caption = prompt = ""
-        if np.random.uniform(0, 1) > self.drop:
+        keep_style, keep_music = self.text_condition_mask()
+        if keep_style:
             captions = data['caption']
             captions = captions.split('<psep>')
             caption = np.random.choice(captions)
             caption = f"Style: {caption} "
 
-        if np.random.uniform(0, 1) > self.drop:
+        if keep_music:
             prompt = self.caption_generator.transcribe(
                 key=data['key'],
                 key_conf=float(data['key_confidence']),
@@ -161,19 +173,19 @@ class JoinManifestSpecs(torch.utils.data.Dataset):
             start = 0
             valid_spec = False
 
-        acoustic = np.load(data['vocal_mel_path'])[:20, :]  # mel spec [20, T]
+        acoustic = np.load(data['vocal_mel_path'])  # mel spec [80, T]
         condition_name = data['condition_name'] if self.split == 'test' else data['name']
         midi = np.expand_dims(self.midi_dict[condition_name], axis=0) # [1, T]
         beats = np.expand_dims(self.beats_dict[condition_name], axis=0) # [1, T]
 
-        if np.random.uniform(0, 1) < self.drop or not valid_spec:
-            acoustic = np.ones((20, math.ceil(spec_len / self.unit_upsample_rate))).astype(np.float32) * self.pad_value
+        if (self.cond_drop is None and np.random.uniform(0, 1) < self.drop) or not valid_spec:
+            acoustic = np.ones((self.mel_num, math.ceil(spec_len / self.unit_upsample_rate))).astype(np.float32) * self.pad_value
             midi = np.ones((1, math.ceil(spec_len / self.unit_upsample_rate))).astype(np.float32) * 128
             beats = np.ones((1, math.ceil(spec_len / self.unit_upsample_rate))).astype(np.float32) * 2
 
         if abs(math.ceil(acoustic.shape[1] * self.unit_upsample_rate) - org_spec_len) > 5:  # some bad mel could exists
             print(f'corrupted: {data["vocal_mel_path"]}')
-            acoustic = np.ones((20, math.ceil(spec_len / self.unit_upsample_rate))).astype(np.float32) * self.unit_pad_value
+            acoustic = np.ones((self.mel_num, math.ceil(spec_len / self.unit_upsample_rate))).astype(np.float32) * self.unit_pad_value
             midi = np.ones((1, math.ceil(spec_len / self.unit_upsample_rate))).astype(np.float32) * 128
             beats = np.ones((1, math.ceil(spec_len / self.unit_upsample_rate))).astype(np.float32) * 2
 
