@@ -12,6 +12,7 @@ tensorflow
 tensorboard
 torch==2.1.0+cu121
 torchaudio==2.1.0+cu121
+torchvision==0.16.0+cu121
 tqdm==4.66.5
 webrtcvad==2.0.10
 torch-fidelity==0.3.0
@@ -22,3 +23,8 @@ torchlibrosa
 ftfy
 pytorch-lightning==1.9.0
 torchmetrics==1.2.1
+transformers==4.38.2
+sentencepiece==0.2.0
+taming-transformers-rom1504==0.0.6
+music21==9.1.0
+torchdyn==1.0.6
