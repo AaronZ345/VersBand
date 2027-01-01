@@ -123,9 +123,4 @@ data:
       params:
         specs_dataset_cfg:
 
-test_dataset:
-  target: ldm.data.tsvdataset.TSVDatasetStruct
-  params:
-    tsv_path: audiocaps_test_16000_struct2.tsv
-    spec_crop_len: 1500
 

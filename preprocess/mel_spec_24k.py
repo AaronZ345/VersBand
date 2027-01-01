@@ -21,7 +21,6 @@ import json
 import pyloudnorm as pyln
 import warnings
 import torch.multiprocessing as mp
-from torch.multiprocessing import Value, Lock
 
 
 """
@@ -39,6 +38,9 @@ class tsv_dataset(Dataset):
         self.sr = sr
         self.mode = mode
         self.target_mel_length = target_mel_length
+        self.hop_size = hop_size
+        if self.mode == 'pad' and (hop_size is None or hop_size <= 0 or target_mel_length is None):
+            raise ValueError('pad mode requires a positive hop_size and target_mel_length')
         self.target_loudness = target_loudness  # 设置目标响度
         self.meter = pyln.Meter(sr)  # 创建一个响度计用于计算 LUFS
         self.silence_threshold_db = silence_threshold_db  # 静音检测的分贝阈值
@@ -319,8 +321,9 @@ if __name__ == '__main__':
     args = Namespace(**args)
 
     # 创建共享变量 skip_counter 和锁 lock
-    skip_counter = Value('i', 0)  # 用于统计 skip 数量，'i' 表示整数类型
-    lock = Lock()
+    context = mp.get_context('spawn')
+    skip_counter = context.Value('i', 0)
+    lock = context.Lock()
 
     if args.num_gpus > 1:
         mp.spawn(process_audio_by_tsv, nprocs=args.num_gpus, args=(args, skip_counter, lock))

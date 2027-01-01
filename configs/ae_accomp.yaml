@@ -50,9 +50,9 @@ lightning:
         melvmax: 1.5
         sample_rate: 24000
         vocoder_cfg:
-          target: vocoder.bigvgan.models.VocoderBigVGAN
+          target: vocoder.hifigan.hifigan.HifiGAN
           params:
-            ckpt_vocoder: useful_ckpts/hifigan
+            vocoder_ckpt: useful_ckpts/hifigan
   trainer:
     sync_batchnorm: false
     strategy: ddp
