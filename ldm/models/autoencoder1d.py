@@ -114,12 +114,12 @@ class AutoencoderKL(pl.LightningModule):
         mse_loss = torch.nn.functional.mse_loss(reconstructions,inputs)
         self.log('test/mse_loss',mse_loss)
           
-        test_ckpt_path = os.path.basename(self.trainer.tested_ckpt_path)
+        test_ckpt_path = os.path.basename(getattr(self.trainer, 'ckpt_path', None) or 'model')
         savedir = os.path.join(self.trainer.log_dir,f'output_imgs_{test_ckpt_path}','fake_class')
         if batch_idx == 0:
             print(f"save_path is: {savedir}")
         if not os.path.exists(savedir):
-            os.makedirs(savedir)
+            os.makedirs(savedir, exist_ok=True)
             print(f"save_path is: {savedir}")
 
         file_names = batch['f_name']

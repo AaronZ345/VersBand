@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import csv
 import sys
+from ast import literal_eval
 
 from tqdm import tqdm
 import soundfile as sf
@@ -250,7 +251,7 @@ if __name__ == '__main__':
                     for idx in delete_idxs:
                         text_[idx] = ''
                     prompt = ''.join(text_)
-                prompts = eval(prompt)
+                prompts = literal_eval(prompt)
             else:
                 prompts = [item['txt']]
             new_item['caption'] = '<psep>'.join(prompts)

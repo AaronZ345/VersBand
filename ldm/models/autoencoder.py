@@ -10,7 +10,6 @@ from ldm.modules.diffusionmodules.model import Encoder, Decoder
 from ldm.modules.distributions.distributions import DiagonalGaussianDistribution
 from torch.optim.lr_scheduler import LambdaLR
 from ldm.util import instantiate_from_config
-from icecream import ic
 
 class VQModel(pl.LightningModule):
     def __init__(self,

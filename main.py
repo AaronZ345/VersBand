@@ -290,8 +290,10 @@ class DataModuleFromConfig(pl.LightningDataModule):# batchloader outputshape sho
     def _test_dataloader(self, shuffle=False):
         init_fn = None
         # do not shuffle dataloader for iterable dataset
-        return DataLoader(self.datasets["test"], batch_size=self.batch_size,
-                          num_workers=self.num_workers, worker_init_fn=init_fn, shuffle=shuffle)
+        dataset = self.datasets["test"]
+        return DataLoader(dataset, batch_size=self.batch_size,
+                          num_workers=self.num_workers, worker_init_fn=init_fn, shuffle=shuffle,
+                          collate_fn=getattr(dataset, "collater", None))
 
     def _predict_dataloader(self, shuffle=False):
         init_fn = None
@@ -320,7 +322,8 @@ class SpectrogramDataModuleFromConfig(DataModuleFromConfig):
         }
         for name, split in {'train': train, 'validation': validation, 'test': test}.items():
             if split is not None:
-                split.params.specs_dataset_cfg = specs_dataset_cfg
+                overrides = split.params.get("specs_dataset_cfg") or {}
+                split.params.specs_dataset_cfg = OmegaConf.merge(specs_dataset_cfg, overrides)
         super().__init__(batch_size, train, validation, test, predict, wrap, num_workers)
 
 
@@ -843,7 +846,7 @@ if __name__ == "__main__":
                 raise
         elif opt.val:
             trainer.validate(model, data)
-        if not opt.no_test and not trainer.interrupted:
+        if not opt.no_test and not trainer.interrupted and "test" in data.dataset_configs:
             if not opt.train and hasattr(opt,'ckpt_path'):# just test the ckeckpoint, without training
                 trainer.test(model, data, ckpt_path = opt.ckpt_path)
             else:# test the model after trainning

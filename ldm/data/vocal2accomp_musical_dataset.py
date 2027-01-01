@@ -277,21 +277,20 @@ class DDPIndexBatchSampler(Sampler):    # 让长度相似的音频的indices合�
         
         if self.drop_last and len(self.batches) % self.num_replicas != 0:
             self.batches = self.batches[:len(self.batches)//self.num_replicas*self.num_replicas]
-        if len(self.batches) > self.num_replicas:
-            self.batches = self.batches[self.rank::self.num_replicas]
-        else: # may happen in sanity checking
-            self.batches = [self.batches[0]]
+        if self.drop_last and not self.batches:
+            raise ValueError("Not enough full batches for all distributed ranks")
+        self.batches = self.batches[self.rank::self.num_replicas]
         print(f"after split batches_num {len(self.batches)}")
         self.shuffle = shuffle
         if self.shuffle:
-            self.batches = np.random.permutation(self.batches)
+            np.random.shuffle(self.batches)
         self.seed = seed
 
     def set_epoch(self,epoch):
         self.epoch = epoch
         if self.shuffle:
-            np.random.seed(self.seed+self.epoch)
-            self.batches = np.random.permutation(self.batches)
+            rng = np.random.RandomState(self.seed + self.epoch)
+            rng.shuffle(self.batches)
 
     def build_batches(self):
         batches, batch = [], []

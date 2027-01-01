@@ -358,7 +358,11 @@ class InferDataset(Dataset):
         return samples
 
 def normalize_loudness(wav, target_loudness):
+    if wav.size == 0:
+        return wav
     rms = np.sqrt(np.mean(wav ** 2))
+    if rms == 0:
+        return wav
     loudness = 20 * np.log10(rms)
     gain = target_loudness - loudness
     normalized_wav = wav * 10 ** (gain / 20)
