@@ -204,6 +204,9 @@ if __name__ == '__main__':
                 'name': item_name,
                 'audio_path': os.path.join(data_root_dir, item['accomp_24k_path'])
             }
+            for field in ('singer_id', 'spk_id', 'singer', 'split'):
+                if item.get(field):
+                    new_item[field] = item[field]
 
             # mel_path
             wav_path = new_item['audio_path']
@@ -339,14 +342,11 @@ if __name__ == '__main__':
             total_beats_dict[item_name] = beat_frames
 
     # total
-    manifest_columns = list(new_items[0].keys())
-    manifest = {c: [] for c in manifest_columns}
-    for sample in new_items:
-        for c in manifest_columns:
-            manifest[c].append(sample[c])
+    if not new_items:
+        raise ValueError("No usable audio items")
     result_path = os.path.join(result_dir, 'total.tsv')
     os.makedirs(Path(result_path).parent, exist_ok=True)
-    save_df_to_tsv(pd.DataFrame.from_dict(manifest), result_path)
+    save_df_to_tsv(pd.DataFrame(new_items), result_path)
     print(f'| Totally {len(new_items)} samples.')
     print(f'| Skip {skip} samples.')
     

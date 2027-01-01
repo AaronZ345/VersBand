@@ -242,7 +242,8 @@ class InferDataset(Dataset):
         self.beats_dict = np.load(beats_path, allow_pickle=True).item()
 
         self.items = [dict(sample, manifest_index=index)
-                      for index, sample in enumerate(samples) if float(sample['duration']) <= 20]
+                      for index, sample in enumerate(samples)
+                      if (sample.get("split", "test") or "").strip().lower() == "test" and float(sample["duration"]) <= 20]
         if not self.items:
             raise ValueError("Manifest has no eligible items with duration <= 20 seconds")
         if sample_limit is not None:

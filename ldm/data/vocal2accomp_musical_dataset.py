@@ -4,9 +4,8 @@ import numpy as np
 import torch
 from typing import TypeVar, Optional, Iterator
 import logging
-import pandas as pd
+from ldm.data.manifest import load_manifest
 from ldm.data.joinaudiodataset_anylen import *
-import glob
 import math
 from ldm.modules.encoders.caption_generator import CaptionGenerator2
 
@@ -35,11 +34,7 @@ class JoinManifestSpecs(torch.utils.data.Dataset):
         self.max_tokens = max_tokens
         assert mode in ['pad', 'tile']
         self.collate_mode = mode
-        manifest_files = []
-        for dir_path in main_spec_dir_path.split(','):
-            manifest_files += glob.glob(f'{dir_path}/*.tsv')
-        df_list = [pd.read_csv(manifest, sep='\t', keep_default_na=False) for manifest in manifest_files]
-        self.df_main = pd.concat(df_list, ignore_index=True)
+        self.dataset = load_manifest(main_spec_dir_path, split)
 
         # codec dict
         self.unit_upsample_rate = 1
@@ -55,17 +50,9 @@ class JoinManifestSpecs(torch.utils.data.Dataset):
         self.beats_dict = np.load(beats_path, allow_pickle=True).item()
         self.caption_generator = CaptionGenerator2()
 
-        if split in ('train', 'valid', 'val'):
-            val_names = self.df_main.iloc[:300]['name']
-            is_validation = self.df_main['name'].isin(val_names)
-            self.dataset = self.df_main.loc[~is_validation if split == 'train' else is_validation].copy()
-        elif split == 'test':
-            self.df_main['condition_name'] = self.df_main['name'].copy()
-            self.df_main = self.add_name_num(self.df_main)
-            self.dataset = self.df_main
-        else:
-            raise ValueError(f'Unknown split {split}')
-        self.dataset.reset_index(inplace=True)
+        if split == 'test':
+            self.dataset['condition_name'] = self.dataset['name']
+            self.dataset = self.add_name_num(self.dataset)
         print('dataset len:', len(self.dataset), "drop_rate", self.drop)
 
     def add_name_num(self, df):
