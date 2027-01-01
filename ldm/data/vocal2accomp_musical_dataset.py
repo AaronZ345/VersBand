@@ -1,4 +1,5 @@
 import sys
+from ast import literal_eval
 import numpy as np
 import torch
 from typing import TypeVar, Optional, Iterator
@@ -51,11 +52,12 @@ class JoinManifestSpecs(torch.utils.data.Dataset):
         self.beats_dict = np.load(beats_path, allow_pickle=True).item()
         self.caption_generator = CaptionGenerator2()
 
-        if split == 'train':
-            self.dataset = self.df_main.iloc[300:]
-        elif split == 'valid' or split == 'val':
-            self.dataset = self.df_main.iloc[:300]
+        if split in ('train', 'valid', 'val'):
+            val_names = self.df_main.iloc[:300]['name']
+            is_validation = self.df_main['name'].isin(val_names)
+            self.dataset = self.df_main.loc[~is_validation if split == 'train' else is_validation].copy()
         elif split == 'test':
+            self.df_main['condition_name'] = self.df_main['name'].copy()
             self.df_main = self.add_name_num(self.df_main)
             self.dataset = self.df_main
         else:
@@ -132,7 +134,7 @@ class JoinManifestSpecs(torch.utils.data.Dataset):
                 avg_pitch=float(data['avg_pitch']),
                 tempo=float(data['tempo']),
                 tempo_conf=float(data['tempo_confidence']),
-                emotion=eval(data['emotion']),
+                emotion=literal_eval(data['emotion']),
                 duration=float(data['wav_len'])
             )
             prompt = f"Musical: {prompt}"
@@ -140,7 +142,7 @@ class JoinManifestSpecs(torch.utils.data.Dataset):
         caption = caption + prompt
 
         item = {}
-        start = -1
+        start = 0
         valid_spec = True
         try:
             spec = np.load(data['mel_path'])  # mel spec [80, T]
@@ -148,7 +150,7 @@ class JoinManifestSpecs(torch.utils.data.Dataset):
             
             if spec.shape[1] > self.max_batch_len:
                 print('too long', spec.shape[1])
-                start = np.random.randint(spec.shape[1] - self.max_batch_len)
+                start = np.random.randint(spec.shape[1] - self.max_batch_len + 1)
                 spec = spec[:, start: start + self.max_batch_len]
                 spec_len = self.max_batch_len
         except:
@@ -160,9 +162,9 @@ class JoinManifestSpecs(torch.utils.data.Dataset):
             valid_spec = False
 
         acoustic = np.load(data['vocal_mel_path'])[:20, :]  # mel spec [20, T]
-        org_spec_len = spec_len = spec.shape[1]
-        midi = np.expand_dims(self.midi_dict[data['name']], axis=0) # [1, T]
-        beats = np.expand_dims(self.beats_dict[data['name']], axis=0) # [1, T]
+        condition_name = data['condition_name'] if self.split == 'test' else data['name']
+        midi = np.expand_dims(self.midi_dict[condition_name], axis=0) # [1, T]
+        beats = np.expand_dims(self.beats_dict[condition_name], axis=0) # [1, T]
 
         if np.random.uniform(0, 1) < self.drop or not valid_spec:
             acoustic = np.ones((20, math.ceil(spec_len / self.unit_upsample_rate))).astype(np.float32) * self.pad_value
@@ -185,7 +187,7 @@ class JoinManifestSpecs(torch.utils.data.Dataset):
                 print('acoustic.shape', acoustic.shape)
             assert start >= 0
             start = round(start * self.unit_upsample_rate)
-            start = max(min(start, acoustic_len - math.ceil(self.max_batch_len / self.unit_upsample_rate) - 1), 0)
+            start = max(min(start, acoustic_len - math.ceil(self.max_batch_len / self.unit_upsample_rate)), 0)
             acoustic_len = math.ceil(self.max_batch_len / self.unit_upsample_rate)
             acoustic = acoustic[:, start: start + acoustic_len]
             midi = midi[:, start: start + acoustic_len]
